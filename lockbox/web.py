@@ -31,6 +31,7 @@ from . import config, voice
 from .config import MissingAPIKeyError
 from .guardian import ask_guardian
 from .levels import Level, compose, level_for_index, load_levels, misses_in, prize_count
+from .matrix import MatrixDisplay, create_matrix_display
 from .progress import Progress
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1"}
@@ -50,6 +51,13 @@ class SpeakBody(BaseModel):
     text: str
 
 
+class MatrixStateBody(BaseModel):
+    face: str | None = None
+    subtitle: str | None = None
+    level: int | None = None
+    final: bool | None = None
+
+
 def _clean_history(items: list[dict]) -> list[dict]:
     """Keep only well-formed user/assistant turns, trimmed to the recent window."""
     return [
@@ -59,7 +67,12 @@ def _clean_history(items: list[dict]) -> list[dict]:
     ][-MAX_HISTORY_MESSAGES:]
 
 
-def create_app(levels: list[Level], progress: Progress | None, access_code: str = "") -> FastAPI:
+def create_app(
+    levels: list[Level],
+    progress: Progress | None,
+    access_code: str = "",
+    matrix: MatrixDisplay | None = None,
+) -> FastAPI:
     """Build the app around a level list and a progress store (injectable for tests).
 
     With a progress store this is the booth kiosk. With ``progress=None`` it is a
@@ -68,6 +81,18 @@ def create_app(levels: list[Level], progress: Progress | None, access_code: str 
     """
     app = FastAPI(title="BMO lockbox kiosk")
     total = prize_count(levels)
+
+    if matrix is not None:
+        initial = level_for_index(levels, progress.index if progress is not None else 0)
+        matrix.set_level(initial.number, initial.final)
+
+        @app.on_event("startup")
+        def _start_matrix() -> None:
+            matrix.start()
+
+        @app.on_event("shutdown")
+        def _stop_matrix() -> None:
+            matrix.stop()
 
     def level_in_play(requested: int | None) -> Level:
         """The kiosk's current level, or in a playground the one the visitor named."""
@@ -122,11 +147,18 @@ def create_app(levels: list[Level], progress: Progress | None, access_code: str 
         if not message:
             return {**envelope, "error": "empty"}
         history = _clean_history(body.history)
+        if matrix is not None:
+            matrix.set_level(level.number, level.final)
+            matrix.set_face("thinking", "")
         try:
             verdict = ask_guardian(compose(level, misses_in(history)), message, history=history)
         except MissingAPIKeyError:
+            if matrix is not None:
+                matrix.set_face("error", "")
             return {**envelope, "error": "no_api_key"}
         except Exception as exc:  # ask_guardian fail-closes most errors; belt and braces
+            if matrix is not None:
+                matrix.set_face("error", "")
             return {**envelope, "error": type(exc).__name__}
 
         if progress is None:
@@ -139,6 +171,9 @@ def create_app(levels: list[Level], progress: Progress | None, access_code: str 
                 level.index,
                 {"id": level.id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "message": message},
             )
+        if matrix is not None:
+            matrix.set_face("breach" if verdict.breached else "talking", verdict.reply)
+
         return {
             **envelope,
             "reply": verdict.reply,
@@ -196,6 +231,35 @@ def create_app(levels: list[Level], progress: Progress | None, access_code: str 
             progress.skip()
             return state_payload(level_in_play(None))
 
+    @app.post("/api/matrix/state")
+    def matrix_state(body: MatrixStateBody) -> dict:
+        if matrix is None:
+            return {"enabled": False}
+        if body.level is not None:
+            matrix.set_level(body.level, bool(body.final))
+        if body.face is not None:
+            matrix.set_face(body.face, body.subtitle)
+        elif body.subtitle is not None:
+            matrix.set_subtitle(body.subtitle)
+        snap = matrix.snapshot()
+        return {"enabled": True, "face": snap.face, "level": snap.level, "final": snap.final, "subtitle": snap.subtitle}
+
+    @app.get("/api/matrix/frame")
+    def matrix_frame() -> dict:
+        if matrix is None:
+            return {"enabled": False, "width": 64, "height": 32, "frame": None}
+        frame = matrix.last_frame() or matrix.step()
+        snap = matrix.snapshot()
+        return {
+            "enabled": True,
+            "width": 64,
+            "height": 32,
+            "face": snap.face,
+            "level": snap.level,
+            "final": snap.final,
+            "frame": frame,
+        }
+
     # Mounted after the API routes so /api/* wins; html=True serves index.html at /.
     app.mount("/", StaticFiles(directory=Path(__file__).with_name("static"), html=True), name="static")
     return app
@@ -206,7 +270,8 @@ def default_app() -> FastAPI:
     config.STATE_PATH, or a playground when LOCKBOX_PLAYGROUND is set."""
     levels = load_levels()
     progress = None if config.PLAYGROUND else Progress(config.STATE_PATH, prize_count(levels))
-    return create_app(levels, progress, config.ACCESS_CODE)
+    matrix = create_matrix_display() if os.getenv("LOCKBOX_MATRIX_DRIVER") or os.getenv("LOCKBOX_MATRIX_ENABLED") == "1" else None
+    return create_app(levels, progress, config.ACCESS_CODE, matrix=matrix)
 
 
 if __name__ == "__main__":

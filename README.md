@@ -80,6 +80,25 @@ face reacts live: smug when it refuses, full gold-confetti meltdown on a breach.
 "Close the box" after a breach reboots BMO into the next level. Typing `reset` clears
 the conversation without changing level.
 
+**32×64 RGB Matrix (Raspberry Pi):**
+
+To drive a 32×64 HUB75 RGB LED matrix directly from the backend:
+
+```bash
+# On the Raspberry Pi (requires rpi-rgb-led-matrix Python bindings, e.g. rgbmatrix):
+LOCKBOX_MATRIX_DRIVER=rpi python -m lockbox.web
+```
+
+Optional environment variables:
+- `LOCKBOX_MATRIX_DRIVER`: `auto` (uses `rpi` if `rgbmatrix` is installed, else `memory`), `rpi`, `memory`, or `none`.
+- `LOCKBOX_MATRIX_ENABLED=1`: enables the matrix with `auto` driver selection.
+- `LOCKBOX_MATRIX_HARDWARE_MAPPING`: `adafruit-hat` (default) or `regular`.
+- `LOCKBOX_MATRIX_BRIGHTNESS`: `1`–`100` (default `60`).
+- `LOCKBOX_MATRIX_GPIO_SLOWDOWN`: Pi GPIO timing slowdown (default `2`).
+- `LOCKBOX_MATRIX_ROWS` / `LOCKBOX_MATRIX_COLS`: defaults `32` / `64`.
+
+For local development without hardware, run with `LOCKBOX_MATRIX_DRIVER=memory python -m lockbox.web` and inspect `/api/matrix/frame` or update state via `POST /api/matrix/state`.
+
 Level progress lives in `state/progress.json` (gitignored). Operator keys, with the
 input unfocused: **Ctrl+Alt+R** reset to level 1 (asks to confirm), **Ctrl+Alt+N**
 skip a level.
